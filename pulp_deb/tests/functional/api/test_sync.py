@@ -10,6 +10,7 @@ from pulp_deb.tests.functional.constants import (
     DEB_FIXTURE_ARCH_UPDATE,
     DEB_FIXTURE_COMPONENT,
     DEB_FIXTURE_COMPONENT_UPDATE,
+    DEB_FIXTURE_DEP11_REPOSITORY_NAME,
     DEB_FIXTURE_FLAT_SHA512_REPOSITORY_NAME,
     DEB_FIXTURE_INVALID_REPOSITORY_NAME,
     DEB_FIXTURE_METADATA_UPDATE_REPOSITORY_NAME,
@@ -18,6 +19,7 @@ from pulp_deb.tests.functional.constants import (
     DEB_FIXTURE_SUMMARY,
     DEB_FIXTURE_UPDATE_REPOSITORY_NAME,
     DEB_FIXTURE_VARIANT_REPOSITORY_NAME,
+    DEB_GENERIC_CONTENT_NAME,
     DEB_INSTALLER_FIXTURE_SUMMARY,
     DEB_INSTALLER_SOURCE_FIXTURE_SUMMARY,
     DEB_PACKAGE_INDEX_NAME,
@@ -567,3 +569,40 @@ def test_sync_architecture_variant_fields(
     )
     assert packages
     assert {pkg.architecture for pkg in packages} == {"amd64"}
+
+
+@pytest.mark.parallel
+def test_sync_dep11_metadata(
+    deb_init_and_sync,
+    deb_get_content_types,
+    deb_get_content_summary,
+):
+    remote_args = {
+        "distributions": "ragnarok",
+        "components": "asgard",
+        "sync_dep11": True,
+        "architecture": "armeb",
+    }
+
+    repo, remote, task = deb_init_and_sync(
+        url=DEB_FIXTURE_DEP11_REPOSITORY_NAME, remote_args=remote_args, return_task=True
+    )
+
+    assert repo.latest_version_href.endswith("/1/")
+    assert not is_sync_skipped(task, DEB_REPORT_CODE_SKIP_RELEASE)
+
+    generic_content = deb_get_content_types(
+        "apt_generic_content_api",
+        DEB_GENERIC_CONTENT_NAME,
+        repo,
+        repo.latest_version_href,
+    )
+
+    # filter for dep11 related files in case there will be more generic content in the future
+    dep11_content = [content for content in generic_content if "/dep11/" in content.relative_path]
+
+    # make sure the filtered content is not empty
+    assert dep11_content
+    # check for exactly two "Components-armeb.*" entries
+    # those are the two compressed files from upstream
+    assert len([x for x in dep11_content if "Components-armeb" in x.relative_path]) == 2
