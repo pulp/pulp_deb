@@ -1,4 +1,5 @@
 import asyncio
+import io
 import logging
 import os
 import random
@@ -14,12 +15,14 @@ from pathlib import Path
 from debian import deb822
 from django.conf import settings
 from django.core.files import File
+from django.core.files.base import ContentFile
 from django.db import transaction
 from django.db.utils import IntegrityError
 from django.forms.models import model_to_dict
 
 from pulpcore.plugin.models import (
     Artifact,
+    ContentArtifact,
     PublishedArtifact,
     PublishedMetadata,
     RemoteArtifact,
@@ -40,6 +43,7 @@ from pulp_deb.app.models import (
     AptPublication,
     AptReleaseSigningService,
     AptRepository,
+    GenericContent,
     Package,
     PackageReleaseComponent,
     Release,
@@ -168,6 +172,7 @@ def publish(
                     architectures=architectures,
                     temp_dir=temp_dir,
                     signing_service=repository.signing_service,
+                    dep11_file_paths=[],
                 )
 
                 packages = Package.objects.filter(
@@ -182,6 +187,12 @@ def publish(
                     pk__in=repo_version.content.order_by("-pulp_created"),
                 )
                 release_helper.components[component].add_source_packages(source_packages)
+
+                dep11_files = GenericContent.objects.filter(
+                    pk__in=repo_version.content.order_by("-pulp_created"),
+                    relative_path__contains="/dep11/",
+                )
+                publish_dep11_metadata(dep11_files, release_helper, publication)
 
                 release_helper.finish()
 
@@ -302,7 +313,18 @@ def publish(
                             release=release,
                             temp_dir=temp_dir,
                             signing_service=signing_service,
+                            dep11_file_paths=[],
                         )
+
+                        # TODO: do we need to check for sync_dep11 option?
+                        # The problem is that if sync_dep11 is disable when syncing, publishing obviously won't
+                        # include any dep11 files. But when they were synced in the past und sync_dep11 disabled afterwards
+                        # dep11 files are still present and thus being published.
+                        dep11_files = GenericContent.objects.filter(
+                            pk__in=repo_version.content.order_by("-pulp_created"),
+                            relative_path__contains="/dep11/",
+                        )
+                        publish_dep11_metadata(dep11_files, release_helper, publication)
 
                         package_release_components = PackageReleaseComponent.objects.filter(
                             pk__in=repo_version.content.order_by("-pulp_created"),
@@ -407,6 +429,12 @@ class _ComponentHelper:
             open(source_index_path, "wb"),
             source_index_path,
         )
+
+        # DEP11 directory
+        self.dep11_dir = os.path.join(
+            "dists", self.parent.dists_subfolder, self.plain_component, "dep11"
+        )
+        os.makedirs(self.dep11_dir, exist_ok=True)
 
     def add_packages(self, package_pairs, artifact_dict, remote_artifact_dict):
         published_artifacts = []
@@ -611,6 +639,7 @@ class _ReleaseHelper:
         release,
         temp_dir,
         signing_service=None,
+        dep11_file_paths=None,
     ):
         self._release = release
         self.publication = publication
@@ -653,6 +682,7 @@ class _ReleaseHelper:
         self.architectures = architectures
         self.components = {component: _ComponentHelper(self, component) for component in components}
         self.signing_service = publication.signing_service or signing_service
+        self.dep11_file_paths = dep11_file_paths
 
     def add_metadata(self, metadata):
         artifact = metadata._artifacts.get()
@@ -781,3 +811,48 @@ def _write_legacy_release_file(component, arch):
     with open(rel_path, "wb") as fh:
         rel.dump(fh)
     return rel_path
+
+
+def publish_dep11_metadata(dep11_files, release_helper, publication):
+    for dep11_file in dep11_files:
+        release_helper.dep11_file_paths.append(dep11_file.relative_path)
+        # make sure that there actually are artifacts for dep11 files
+        try:
+            content_artifact = ContentArtifact.objects.get(content_id=dep11_file.content_ptr_id)
+        except Exception as e:
+            log.warning(f"DEP11: artifact not found for {dep11_file}: {e}, skipping")
+            continue
+
+        if not content_artifact or not content_artifact.artifact:
+            log.warning(f"No local artifact found for {dep11_file}, skipping")
+
+        with content_artifact.artifact.file.open("rb") as artifact_file:
+            dep11_metadata = PublishedMetadata.create_from_file(
+                publication=publication,
+                file=File(artifact_file),
+                relative_path=dep11_file.relative_path,
+            )
+
+            # this is a "hack" because we need a mention of the
+            # uncompressed files in the Release file,
+            # for Appstream / dep11 apps to find them
+            # We normally don't care about the artifact of the
+            # uncompressed files but every logic like
+            # sync and publish relies on the availability of an artifact
+            # We also need to decompress those files to avoid hash mismatch errors
+            rel_path = Path(dep11_file.relative_path)
+            if "CID-Index" not in rel_path.name and rel_path.suffix == ".gz":
+                uncomp_rel_path = str(rel_path.with_suffix(""))
+                buf = io.BytesIO()
+                with GzipFile(fileobj=artifact_file, mode="rb") as gz_in:
+                    buf.write(gz_in.read())
+                buf.seek(0)
+
+                dep11_metadata_uncompressed = PublishedMetadata.create_from_file(
+                    publication=publication,
+                    file=ContentFile(buf.getvalue(), name=Path(uncomp_rel_path).name),
+                    relative_path=uncomp_rel_path,
+                )
+                release_helper.add_metadata(dep11_metadata_uncompressed)
+
+        release_helper.add_metadata(dep11_metadata)

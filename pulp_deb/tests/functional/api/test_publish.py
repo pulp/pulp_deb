@@ -26,6 +26,7 @@ from pulp_deb.tests.functional.constants import (
     DEB_FIXTURE_BASE,
     DEB_FIXTURE_COMPLEX_REPOSITORY_NAME,
     DEB_FIXTURE_COMPONENT,
+    DEB_FIXTURE_DEP11_REPOSITORY_NAME,
     DEB_FIXTURE_DISTRIBUTIONS,
     DEB_FIXTURE_FLAT_REPOSITORY_NAME,
     DEB_FIXTURE_METADATA_UPDATE_REPOSITORY_NAME,
@@ -1048,3 +1049,40 @@ def test_publish_base_and_architecture_variant_package_indices(
     assert amd64v3_packages
     assert {package["Architecture"] for package in amd64v3_packages} == {"amd64"}
     assert {package["Architecture-Variant"] for package in amd64v3_packages} == {"amd64v3"}
+
+
+@pytest.mark.parallel
+def test_publish_dep11_metadata(
+    create_publication_and_verify_repo_version,
+    deb_distribution_factory,
+    download_content_unit,
+):
+    dist = "ragnarok"
+    component = "asgard"
+
+    remote_args = {
+        "distributions": dist,
+        "components": component,
+        "sync_dep11": True,
+    }
+
+    publication, _, _, _ = create_publication_and_verify_repo_version(
+        remote_args=remote_args,
+        publication_args=DEB_PUBLICATION_ARGS_ONLY_STRUCTURED,
+        remote_name=DEB_FIXTURE_DEP11_REPOSITORY_NAME,
+    )
+
+    distribution = deb_distribution_factory(publication)
+    base_path = distribution.to_dict()["base_path"]
+
+    release_file = download_content_unit(base_path, f"dists/{dist}/Release")
+    release = deb822.Deb822(release_file.decode("utf-8"))
+
+    assert release
+    assert "armeb" in release["Architectures"].split()
+    assert "Components-armeb.yml" in release["MD5sum"]
+
+    dep11_rel_path = f"dists/{dist}/{component}/dep11/Components-armeb.yml.gz"
+    dep11_test_file = download_content_unit(base_path, dep11_rel_path)
+
+    assert dep11_test_file

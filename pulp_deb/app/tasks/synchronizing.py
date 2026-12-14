@@ -831,6 +831,16 @@ class DebFirstStage(Stage):
             pending_tasks.extend(
                 [self._handle_source_index(release_file, release_component, file_references)]
             )
+
+        if self.remote.sync_dep11:
+            pending_tasks.extend(
+                [
+                    self._handle_dep11_files(
+                        release_file, release_component, architectures, file_references
+                    )
+                ]
+            )
+
         await asyncio.gather(*pending_tasks)
 
     async def _handle_flat_repo(
@@ -862,6 +872,53 @@ class DebFirstStage(Stage):
 
         # Await all tasks
         await asyncio.gather(*pending_tasks)
+
+    async def _handle_dep11_files(
+        self, release_file, release_component, architectures, file_references
+    ):
+        dep11_dir = os.path.join(release_component.plain_component, "dep11")
+        paths = [path for path in file_references.keys() if path.startswith(dep11_dir)]
+
+        if paths:
+            # check for supported artifacts more dynamically
+            # this is necessary because the structure of dep11 metadata files is 'weird'
+            # the artifacts we are looking for contain the following prefixes and or suffixes
+            # the uncompressed versions are listed inside the Release file but aren't available in the repo
+            supported_prefixes = ["icons"]
+            for arch in architectures:
+                supported_prefixes.append(f"Components-{arch[0]}")
+                supported_prefixes.append(f"CID-Index-{arch[0]}")
+            supported_suffixes = ("gz", "xz")
+
+            # Note, we also ignore the CID-Index-* files for now, because they should not be required
+            # The main issue is that they aren't listed inside the Release file, as they are not used by APT
+            # and they aren't always in the upstream Repos to begin with
+
+            dep11s = {}
+            for path in paths:
+                relative_path = os.path.join(os.path.dirname(release_file.relative_path), path)
+                basename = os.path.basename(relative_path)
+
+                if not basename.startswith(tuple(supported_prefixes)) or not basename.endswith(
+                    supported_suffixes
+                ):
+                    log.warning(f"DEP11: {basename} is not in supported artifacts, skipping")
+                    continue
+
+                d_artifact = self._to_d_artifact(relative_path, file_references[path])
+                key = relative_path
+
+                if key not in dep11s:
+                    sha256 = d_artifact.artifact.sha256
+                    dep11s[key] = {"sha256": sha256, "d_artifacts": []}
+
+                dep11s[key]["d_artifacts"].append(d_artifact)
+
+            for relative_path, dep11 in dep11s.items():
+                content_unit = GenericContent(sha256=dep11["sha256"], relative_path=relative_path)
+                await self.put(
+                    DeclarativeContent(content=content_unit, d_artifacts=dep11["d_artifacts"])
+                )
 
     async def _handle_package_index(
         self,
