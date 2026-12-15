@@ -630,6 +630,7 @@ def test_published_flat_repo_content(
     release_file = download_content_unit(base_url, expected_release_path)
     release_file_str = release_file.decode("utf-8")
     assert "flat-repo" in release_file_str
+    assert "Codename: flat-repo" in release_file_str
 
     pkg_index = download_content_unit(base_url, expected_pkg_index_path)
     from debian import deb822
