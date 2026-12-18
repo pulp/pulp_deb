@@ -632,9 +632,14 @@ class _ReleaseHelper:
             self.release["Suite"] = release.suite
         if release.version != NULL_VALUE:
             self.release["Version"] = release.version
-        if not release.codename:
-            release.codename = distribution.split("/")[0] if distribution != "/" else "flat-repo"
-        self.release["Codename"] = release.codename
+        if distribution == "flat-repo" or distribution[-1] == "/":
+            # APT expects the Codename (or Suite) to match the dists subfolder the flat repo is
+            # published to, so we cannot use the upstream codename here.
+            self.release["Codename"] = self.dists_subfolder
+        else:
+            if not release.codename:
+                release.codename = distribution.split("/")[0]
+            self.release["Codename"] = release.codename
         self.release["Date"] = datetime.now(tz=timezone.utc).strftime("%a, %d %b %Y %H:%M:%S %z")
         if release.not_automatic != NULL_VALUE:
             self.release["NotAutomatic"] = release.not_automatic
